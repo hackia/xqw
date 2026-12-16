@@ -1,10 +1,8 @@
 use clap::{Arg, ArgAction, Command};
-
-use crate::{utils::ok, vcs::init::init_repository};
-
-pub mod utils;
+use crate::{vcs::init::init_repository, vcs::utils::ok};
 
 pub mod vcs;
+
 fn cli() -> Command {
     Command::new(env!("CARGO_PKG_NAME"))
         .version(env!("CARGO_PKG_VERSION"))

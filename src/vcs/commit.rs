@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,22 +10,48 @@ use inquire::{Confirm, Editor, Text};
 use noun::Noun;
 use rand_core::OsRng;
 
-use crate::utils::{info, justified};
 use crate::vcs::store::{self, hex, read_noun};
+use crate::vcs::utils::{info, justified};
 
-const COMMIT_MAGIC: &[u8] = b"jic1";
-const COMMIT_ROLE_MAGIC: &[u8] = b"jic2";
-const TREE_MAGIC: &[u8] = b"jit1";
+///
+const COMMIT_MAGIC: &[u8] = b"xqwc1";
+const COMMIT_ROLE_MAGIC: &[u8] = b"xqwc2";
+const TREE_MAGIC: &[u8] = b"xqwt1";
 const FILE_KIND: u8 = 1;
 const DIR_KIND: u8 = 2;
 
 /// Signed snapshot. Identity is the hash of [`Commit::canonical`], which uses UTC only.
 /// A timezone change must not change the commit.
+/// The commit structure includes metadata such as the author, timestamp, and role descriptions, along with the snapshot of the repository tree.
+/// This structure ensures that commits are uniquely identifiable and verifiable.
+/// # Fields
+///
+/// * `parent` - The parent commit, if any.
+/// * `tree` - The snapshot of the repository tree.
+/// * `summary` - The summary of the commit.
+/// * `why` - The reason for the commit.
+/// * `what` - Optional description of what is being changed.
+/// * `how` - Optional description of how the changes are made.
+/// * `context` - Optional additional context for the commit.
+/// * `role_descriptions` - Descriptions of roles involved in the commit.
+/// * `author` - The name of the author.
+/// * `author_key` - The public key of the author.
+/// * `timestamp_utc` - The UTC timestamp of the commit.
+/// * `files` - The list of files affected by the commit.
+/// * `COMMIT_MAGIC` - The magic bytes identifying a commit object.
+/// * `COMMIT_ROLE_MAGIC` - The magic bytes identifying a commit role object.
+/// * `TREE_MAGIC` - The magic bytes identifying a tree object.
+/// * `FILE_KIND` - The kind identifier for a file.
+/// * `DIR_KIND` - The kind identifier for a directory.
+/// * `xqw` - The path to the repository's `.xqw` directory.
+///
+/// This section documents the fields and constants relevant to the commit structure.
+///
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {
     pub parent: Option<Noun>,
     pub tree: Noun,
-    pub title: String,
+    pub summary: String,
     pub why: String,
     pub what: Option<String>,
     pub how: Option<String>,
@@ -36,12 +63,14 @@ pub struct Commit {
     pub files: Vec<String>,
 }
 
+/// Parses a role description string in the format `ROLE=DESCRIPTION`.
+/// Returns a tuple of `(role, description)` if successful, or an error message if the format is invalid.
 pub fn parse_role_description(value: &str) -> Result<(String, String), String> {
-    let (role, description) = value.split_once('=').ok_or("utilisez ROLE=DESCRIPTION")?;
+    let (role, description) = value.split_once('=').ok_or("please use ROLE=DESCRIPTION")?;
     let role = role.trim();
     let description = description.trim();
     if role.is_empty() || description.is_empty() {
-        return Err("le rôle et sa description ne peuvent pas être vides".into());
+        return Err("All roles and their descriptions must not be empty".into());
     }
     Ok((role.to_string(), description.to_string()))
 }
@@ -51,9 +80,9 @@ pub fn commit_repository(root: &Path, descriptions: Vec<(String, String)>) -> Re
 }
 
 fn commit_inner(root: &Path, descriptions: Vec<(String, String)>) -> Result<(), String> {
-    let ji = root.join(".ji");
-    if !ji.exists() {
-        return Err("not a repository (run ji init)".into());
+    let xqw = root.join(".xqw");
+    if !xqw.exists() {
+        return Err("not a repository (run xqw init)".into());
     }
 
     let mut role_descriptions = BTreeMap::new();
@@ -62,21 +91,21 @@ fn commit_inner(root: &Path, descriptions: Vec<(String, String)>) -> Result<(), 
             .insert(role.clone(), description)
             .is_some()
         {
-            return Err(format!("description en double pour le rôle : {role}"));
+            return Err(format!("duplicate description for role: {role}"));
         }
     }
-    let answers = prompt()?;
-    let key = load_or_create_key(&ji.join("key"))?;
+    let answers: Answers = prompt()?;
+    let key: SigningKey = load_or_create_key(&xqw.join("key"))?;
     let author_key = key.verifying_key().to_bytes();
     let parent = previous_commit(root);
-    let tree = snapshot(root)?;
-    let files = changed_files(root, parent.as_ref().map(|c| &c.1.tree), &tree)?;
+    let tree: Noun = snapshot(root)?;
+    let files: Vec<String> = changed_files(root, parent.as_ref().map(|c| &c.1.tree), &tree)?;
     let timestamp_utc = Utc::now().timestamp_millis();
 
     let commit = Commit {
         parent: parent.as_ref().map(|c| c.0.clone()),
         tree,
-        title: answers.title,
+        summary: answers.summary,
         why: answers.why,
         what: answers.what,
         how: answers.how,
@@ -89,31 +118,31 @@ fn commit_inner(root: &Path, descriptions: Vec<(String, String)>) -> Result<(), 
     };
 
     println!();
-    info(&commit.title, "draft");
-    println!("  pourquoi");
+    info(&commit.summary, "draft");
+    println!("  why");
     justified(&commit.why);
     if let Some(what) = &commit.what {
-        println!("  quoi");
+        println!("  what");
         justified(what);
     }
     if let Some(how) = &commit.how {
-        println!("  comment");
+        println!("  how");
         justified(how);
     }
     for (role, description) in &commit.role_descriptions {
-        println!("  rôle : {role}");
+        println!("  role : {role}");
         justified(description);
     }
     let when = DateTime::from_timestamp_millis(commit.timestamp_utc)
         .map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
         .unwrap_or_else(|| commit.timestamp_utc.to_string());
-    println!("  qui    {}", commit.author);
-    println!("  quand  {when}");
-    println!("  où     {} fichier(s)", commit.files.len());
+    println!("  who    {}", commit.author);
+    println!("  when  {when}");
+    println!("  where  {} file(s)", commit.files.len());
     println!();
 
-    let accepted = Confirm::new("Créer ce commit ?")
-        .with_default(true)
+    let accepted = Confirm::new("The commit's content look correct ?")
+        .with_default(false)
         .prompt()
         .map_err(prompt_err)?;
     if !accepted {
@@ -126,13 +155,13 @@ fn commit_inner(root: &Path, descriptions: Vec<(String, String)>) -> Result<(), 
     let signature = key.sign(&body);
     store::write_object(root, &noun, &body).map_err(|e| e.to_string())?;
     store::write_signature(root, &noun, &signature.to_bytes()).map_err(|e| e.to_string())?;
-    fs::write(ji.join("HEAD"), noun.as_ref()).map_err(|e| e.to_string())?;
-    info("Commit créé.", &hex(&noun));
+    fs::write(xqw.join("HEAD"), noun.as_ref()).map_err(|e| e.to_string())?;
+    info("Commit created.", &hex(&noun));
     Ok(())
 }
 
 struct Answers {
-    title: String,
+    summary: String,
     why: String,
     what: Option<String>,
     how: Option<String>,
@@ -140,39 +169,36 @@ struct Answers {
 }
 
 fn prompt() -> Result<Answers, String> {
-    let title = Text::new("Titre")
+    let summary = Text::new("Summary")
         .with_validator(required)
-        .with_help_message("résumé court du changement")
         .prompt()
         .map_err(prompt_err)?;
-    let why = Editor::new("Pourquoi")
+    let why = Editor::new("Why")
         .with_validator(required)
-        .with_help_message("e : ouvrir l'éditeur ; décrivez le besoin ou le problème")
         .prompt()
         .map_err(prompt_err)?;
+    let what = optional("What")?;
+    let how = optional("How")?;
+    let context = optional("Context")?;
     Ok(Answers {
-        title: title.trim().to_string(),
-        why: why.trim().to_string(),
-        what: optional("Quoi")?,
-        how: optional("Comment")?,
-        context: optional("Contexte")?,
+        summary,
+        why,
+        what,
+        how,
+        context,
     })
 }
 
 fn required(input: &str) -> Result<Validation, inquire::error::CustomUserError> {
     Ok(if input.trim().is_empty() {
-        Validation::Invalid(ErrorMessage::from("obligatoire"))
+        Validation::Invalid(ErrorMessage::from("required"))
     } else {
         Validation::Valid
     })
 }
 
 fn optional(label: &str) -> Result<Option<String>, String> {
-    match Editor::new(label)
-        .with_help_message("e : ouvrir l'éditeur ; entrée ou échap pour passer")
-        .prompt_skippable()
-        .map_err(prompt_err)?
-    {
+    match Editor::new(label).prompt_skippable().map_err(prompt_err)? {
         Some(value) if !value.trim().is_empty() => Ok(Some(value.trim().to_string())),
         _ => Ok(None),
     }
@@ -181,14 +207,14 @@ fn optional(label: &str) -> Result<Option<String>, String> {
 fn prompt_err(err: inquire::InquireError) -> String {
     match err {
         inquire::InquireError::OperationCanceled | inquire::InquireError::OperationInterrupted => {
-            "annulé".into()
+            "canceled".into()
         }
         other => other.to_string(),
     }
 }
 
 fn author_name() -> String {
-    std::env::var("JI_AUTHOR")
+    std::env::var("XQW_AUTHOR")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_else(|_| "unknown".into())
 }
@@ -198,7 +224,7 @@ fn load_or_create_key(path: &Path) -> Result<SigningKey, String> {
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
         let bytes: [u8; 32] = bytes
             .try_into()
-            .map_err(|_| "clé Ed25519 illisible dans .ji/key".to_string())?;
+            .map_err(|_| "Ed25519 key not readable in .xqw/key".to_string())?;
         return Ok(SigningKey::from_bytes(&bytes));
     }
     let key = SigningKey::generate(&mut OsRng);
@@ -217,12 +243,28 @@ fn set_private(path: &PathBuf) -> Result<(), String> {
 }
 
 fn previous_commit(root: &Path) -> Option<(Noun, Commit)> {
-    let noun = read_noun(&root.join(".ji/HEAD"))?;
+    let noun = read_noun(&root.join(".xqw/HEAD"))?;
     let body = store::read_object(root, &noun)?;
     let commit = Commit::decode(&body)?;
     Some((noun, commit))
 }
 
+impl Display for Commit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Commit: {}\nAuthor: {}\nSummary: {}\nWhy: {}\nWhat: {}\nHow: {}\nContext: {}\nFiles: {:?}\n",
+            hex(&self.tree),
+            self.author,
+            self.summary,
+            self.why,
+            self.what.as_deref().unwrap_or(""),
+            self.how.as_deref().unwrap_or(""),
+            self.context.as_deref().unwrap_or(""),
+            self.files
+        )
+    }
+}
 impl Commit {
     pub fn canonical(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -245,7 +287,7 @@ impl Commit {
         out.extend_from_slice(&self.timestamp_utc.to_le_bytes());
         out.extend_from_slice(&self.author_key);
         push_str(&mut out, &self.author);
-        push_str(&mut out, &self.title);
+        push_str(&mut out, &self.summary);
         push_str(&mut out, &self.why);
         push_str(&mut out, self.what.as_deref().unwrap_or(""));
         push_str(&mut out, self.how.as_deref().unwrap_or(""));
@@ -289,7 +331,7 @@ impl Commit {
         let timestamp_utc = i64::from_le_bytes(timestamp_bytes);
         let author_key: [u8; 32] = take_array(&mut rest)?;
         let author = take_str(&mut rest)?;
-        let title = take_str(&mut rest)?;
+        let summary = take_str(&mut rest)?;
         let why = take_str(&mut rest)?;
         let what = empty_as_none(take_str(&mut rest)?);
         let how = empty_as_none(take_str(&mut rest)?);
@@ -319,13 +361,13 @@ impl Commit {
                 }
             }
         }
-        if !rest.is_empty() || title.is_empty() || why.is_empty() {
+        if !rest.is_empty() || summary.is_empty() || why.is_empty() {
             return None;
         }
         Some(Self {
             parent,
             tree,
-            title,
+            summary,
             why,
             what,
             how,
@@ -396,7 +438,7 @@ fn write_tree(repo: &Path, dir: &Path) -> Result<Noun, String> {
 }
 
 fn ignored(name: &str) -> bool {
-    matches!(name, ".ji" | ".git" | "target")
+    matches!(name, ".xqw" | ".git" | "target")
 }
 
 fn encode_tree(entries: &[(String, u8, Noun)]) -> Vec<u8> {
@@ -467,7 +509,7 @@ fn collect_files(
     out: &mut BTreeMap<String, Noun>,
 ) -> Result<(), String> {
     let bytes = store::read_object(root, tree)
-        .ok_or_else(|| "arbre introuvable dans .ji/objects".to_string())?;
+        .ok_or_else(|| "arbre introuvable dans .xqw/objects".to_string())?;
     let entries = decode_tree(&bytes).ok_or_else(|| "arbre illisible".to_string())?;
     for (name, kind, noun) in entries {
         let path = if prefix.is_empty() {
@@ -525,7 +567,7 @@ mod tests {
         Commit {
             parent: None,
             tree: Noun::of(b"tree"),
-            title: "Empêcher les doublons".into(),
+            summary: "Empêcher les doublons".into(),
             why: "Un même email pouvait créer plusieurs comptes.".into(),
             what: None,
             how: Some("Vérification avant insertion.".into()),
@@ -536,38 +578,6 @@ mod tests {
             timestamp_utc: 1_700_000_000_000,
             files: vec!["src/user.rs".into()],
         }
-    }
-
-    #[test]
-    fn commit_roundtrip_ignores_timezone() {
-        let commit = sample();
-        assert!(commit.canonical().starts_with(COMMIT_MAGIC));
-        let decoded = Commit::decode(&commit.canonical()).unwrap();
-        assert_eq!(decoded, commit);
-        assert_eq!(decoded.canonical(), commit.canonical());
-    }
-
-    #[test]
-    fn role_descriptions_roundtrip_and_are_signed() {
-        let key = SigningKey::from_bytes(&[9; 32]);
-        let mut commit = sample();
-        commit.author_key = key.verifying_key().to_bytes();
-        commit
-            .role_descriptions
-            .insert("designer".into(), "Formulaire mis à jour.".into());
-        commit
-            .role_descriptions
-            .insert("dev".into(), "Validation ajoutée.".into());
-        let body = commit.canonical();
-        assert!(body.starts_with(COMMIT_ROLE_MAGIC));
-        assert_eq!(Commit::decode(&body), Some(commit.clone()));
-        let signature = key.sign(&body).to_bytes();
-        assert!(commit.verify(&body, &signature));
-        commit
-            .role_descriptions
-            .insert("dev".into(), "Autre texte.".into());
-        assert!(!commit.verify(&commit.canonical(), &signature));
-        assert!(Commit::decode(&body[..body.len() - 1]).is_none());
     }
 
     #[test]

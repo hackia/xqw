@@ -2,9 +2,10 @@ use std::path::Path;
 
 use jinshu::node::TrieNode;
 
-use crate::utils::{info, justified};
+use crate::vcs::XQW_DIR;
 use crate::vcs::commit::{Commit, load_verified};
 use crate::vcs::store::{hex, load_page, lookup, read_index, read_noun};
+use crate::vcs::utils::{info, justified};
 
 fn message(node: &TrieNode) -> String {
     let n = node.param as usize;
@@ -15,16 +16,16 @@ fn message(node: &TrieNode) -> String {
 }
 
 pub fn log(root: &Path, role: Option<&str>) {
-    let ji = root.join(".ji");
-    if !ji.exists() {
+    let xqw = root.join(XQW_DIR);
+    if !xqw.exists() {
         info("Not a repository", "error");
         return;
     }
-    let Some(head) = read_noun(&ji.join("HEAD")) else {
+    let Some(head) = read_noun(&xqw.join("HEAD")) else {
         info("HEAD unreadable", "error");
         return;
     };
-    let Some(index) = read_index(&ji.join("index")) else {
+    let Some(index) = read_index(&xqw.join("index")) else {
         info("index unreadable", "error");
         return;
     };
@@ -86,7 +87,7 @@ fn log_commits(root: &Path, head: &noun::Noun, role: Option<&str>) -> bool {
         } else {
             "bad sig".into()
         };
-        info(&commit.title, &badge);
+        info(&commit.summary, &badge);
         justified(description(&commit, role));
         let Some(parent) = commit.parent else {
             break;
@@ -106,7 +107,7 @@ mod tests {
         let mut commit = Commit {
             parent: None,
             tree: noun::Noun::of(b"tree"),
-            title: "Connexion".into(),
+            summary: "Connexion".into(),
             why: "Description générale".into(),
             what: None,
             how: None,
